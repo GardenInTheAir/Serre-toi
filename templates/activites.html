@@ -19,7 +19,7 @@
     <label for="intitule">Choisir une activité :</label>
     <select name="intitule" id="intitule">
         {% for choix in choix_list %}
-            <option value="{{ choix[4] }}">{{ choix[4] }}</option>
+            <option value="{{ choix.intitule }}">{{ choix.intitule }}</option>
         {% endfor %}
     </select><br>
     

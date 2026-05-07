@@ -1,5 +1,5 @@
 ﻿from flask import Flask, render_template, request, redirect, url_for, flash
-from connect_db import get_session
+from connect_db import get_client
 import random, string
 import smtplib
 #from email.mime.text import MIMEText
@@ -8,8 +8,7 @@ import re
 
 app = Flask(__name__)
 
-session = get_session()
-session.set_keyspace('ts2_keyspace')
+session = get_client()
 
 user = {} # [idPersonne, courriel, idChoix, intitule]
 
@@ -37,8 +36,9 @@ def rechercheActivites():
                 msg = 'Veuillez entrer un email.', 'error'
                 return redirect(url_for('rechercheActivites', message=msg))
             return redirect(url_for('affichage_act_utilisateur', courriel=courriel))
-    choix_list = session.execute('SELECT * FROM Choix')
+    choix_list = session.table("choix").select("*").execute().data
     semaines = [1, 2, 3, 4, 5]
+    print(f"printed choix_list debug : {choix_list}")
     return render_template('activites.html', choix_list=choix_list, semaines=semaines, message=msg)
 
 @app.route('/affichageActSem')
@@ -48,18 +48,17 @@ def affichage_act_sem():
     semaine = int(semaine)
 
     # get idChoix from intitule
-    prepared_query_choix = session.prepare('SELECT * FROM Choix WHERE intitule=? ALLOW FILTERING')
-    choix = session.execute(prepared_query_choix, [intitule]).one()
+    choix = session.table("choix").select("*").eq("intitule", intitule).execute()
+    choix = choix.data[0] if choix.data else None
     print(f"Choix : {choix}")
 
     # get reservations for this choix
-    prepared_query_reserv = session.prepare('SELECT * FROM Reservations WHERE ref_Choix_uuid=? AND noSemaine=? ALLOW FILTERING')
-    reservations = session.execute(prepared_query_reserv, [choix[0], semaine]).all()
+    reservations = session.table("reservations").select("*").eq("ref_choix_uuid", choix["idchoix"]).eq("nosemaine", semaine).execute()
     print(f"Reservations : {reservations}")
 
     # to avoid syntax error below, join both tables here
     # get all utilisateurs
-    utilisateurs = session.execute('SELECT * FROM Personnes').all()
+    utilisateurs = session.table("personnes").select("*").execute()
 
     # for reservation in reservations:
     #     print(f"Reservation ref_personne_uuid: {reservation[10]}")
@@ -97,19 +96,17 @@ def affichage_act_utilisateur():
     courriel = request.args.get('courriel')
 
     # get id utilisateur pour chercher ses reservations
-    prepared_query_utilisateur = session.prepare('SELECT * FROM Personnes WHERE courriel=? ALLOW FILTERING')
-    utilisateur = session.execute(prepared_query_utilisateur, [courriel]).one()
+    utilisateur = session.table("personnes").select("*").eq("courriel", courriel).single().execute()
     print(f"utilisateur :\n {utilisateur}")
 
     # get les reservations de l'utilisateur
     idUtilisateur = utilisateur[0]
     print(f"idUtilisateur :\n {idUtilisateur}")
-    prepared_query_reserv = session.prepare('SELECT * FROM Reservations WHERE ref_personne_uuid=? ALLOW FILTERING')
-    reservations = session.execute(prepared_query_reserv, [idUtilisateur]).all()
+    reservations = session.table("reservations").select("*").eq("ref_personne_uuid", idUtilisateur).execute()
     print(f"reservations :\n {reservations}")
 
     # get all choix
-    choices = session.execute('SELECT * FROM Choix').all()
+    choices = session.table("choix").select("*").execute()
 
     dict_choices = {choix[0]: choix for choix in choices}
     print(f"choices : {dict_choices}")
@@ -139,8 +136,7 @@ def connexion():
         if not email or not mdp:
             msg = "Un champs ou plusieurs ne sont pas remplis."
             return render_template('connexion.html', message = msg)
-        prepared_query = session.prepare("SELECT * FROM Personnes WHERE courriel=?")
-        userInfo = session.execute(prepared_query, [email]).one()
+        userInfo = session.table("personnes").select("*").eq("courriel", email).single().execute()
         #print(f"userInfo:\n- idPersonne : {userInfo[0]}\n- 1 : {userInfo[1]}\n- 2 : {userInfo[2]}\n- 3 : {userInfo[3]}\n- 4 : {userInfo[4]}\n- 5 : {userInfo[5]}")
         if userInfo is None:
             msg = "Aucun utilisateur n'est associé à cette adresse courriel."
@@ -159,7 +155,7 @@ def connexion():
 def choix_activite():
     msg = None
     #prepared_query = session.prepare("SELECT * FROM Choix WHERE ref_Tsxxx=105")
-    activities = session.execute("SELECT * FROM Choix WHERE ref_Tsxxx=105")
+    activities = session.table("choix").select("*").eq("ref_tsxxx", 105).execute()
     # if request.method == 'POST':
     #     idChoix = request.form['idChoix']
     #     user['idChoix'] = idChoix
@@ -173,11 +169,10 @@ def choisir():
         intitule = request.form.get('intitule')
         if not intitule:
             msg = "Aucune activité n'a été sélectionnée."
-            activities = session.execute("SELECT * FROM Choix WHERE ref_Tsxxx=105")
+            activities = session.table("choix").select("*").eq("ref_tsxxx", 105).execute()
             return render_template('choixActivite.html', activities=activities, message=msg)
         if intitule:
-            prepared_query = session.prepare("SELECT * FROM Choix WHERE intitule=? ALLOW FILTERING")
-            rslt = session.execute(prepared_query, [intitule]).one()
+            rslt = session.table("choix").select("*").eq("intitule", intitule).single().execute()
             if rslt:
                 user['idChoix'] = rslt[0]
                 user['intitule'] = rslt[4]
@@ -192,8 +187,15 @@ def reservation():
         heure = request.form['heure']
         semaine = int(semaine)
         heure = int(heure)
-        prepared_query = session.prepare("INSERT INTO Reservations (idReservation, ref_personne_uuid, ref_Choix_uuid, Quantite, noSemaine, extraReservation2, noperiode) VALUES (uuid(), ?, ?, 1, ?, ?, ?)")
-        session.execute(prepared_query, [user['idPersonne'], user['idChoix'], semaine, jour, heure])
+        session.table("reservations").insert({
+            "idreservation": "uuid_generate_v4()",
+            "ref_personne_uuid": user['idPersonne'],
+            "ref_choix_uuid": user['idChoix'],
+            "quantite": 1,
+            "nosemaine": semaine,
+            "extrareservation2": jour,
+            "noperiode": heure
+        }).execute()
         return render_template('confirmationReservation.html', courriel=user['courriel'], activite=user['intitule'], semaine=semaine, jour=jour, heure=heure)# courriel=user['courriel'], activite=semaine=semaine, jour=jour, heure=heure
     return render_template("reservation.html")
 
@@ -254,14 +256,20 @@ def valide_email(email):
     return re.match(email_regex, email) is not None
 
 def exist_usager(email, session):
-    prepared_query = session.prepare("SELECT * FROM Personnes WHERE courriel = ?")
-    #print(f"def exist_usager\nEmail: {email}, Type: {type(email)}")
-    result = session.execute(prepared_query, [email])
+    result = session.table("personnes").select("*").eq("courriel", email).execute()
     return len(result.current_rows) > 0
 
 def enregistrer_usager(prenom, nom, email, mdp, session):
     prepared_query = session.prepare("INSERT INTO Personnes (IdPersonne, prenom, nom, courriel, tsxxx, mdp) VALUES (uuid(), ?, ?, ?, 105, ?)")
     session.execute(prepared_query, [prenom, nom, email, mdp])
+    session.table("personnes").insert({
+        "idpersonne": "uuid_generate_v4()",
+        "prenom": prenom,
+        "nom": nom,
+        "courriel": email,
+        "tsxxx": 105,
+        "mdp": mdp
+    }).execute()
 
 # def envoi_email(email, mdp):
 #     try:
